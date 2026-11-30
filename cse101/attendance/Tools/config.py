@@ -18,6 +18,8 @@ AUGMENTED_IMAGE_PATH = "../Dataset/Augmented/Images/"
 AUGMENTED_ANNOTATION_PATH = "../Dataset/Augmented/"
 PREVIEW_PATH="../Dataset/Preview/"
 BLURRED_PATH="../Dataset/Blurred/"
+ATTENDANCE_DIR ="../Dataset/Attendance/AttendanceSystemCSE101 - "
+NAMED_PATH = "../Dataset/Named/"
 
 # Default Target File
 IMAGE_EXTN = ".jpg"
