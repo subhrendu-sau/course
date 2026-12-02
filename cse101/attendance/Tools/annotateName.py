@@ -10,8 +10,7 @@ Draws student NAMES next to the head boxes of an annotated image.
 
 Standalone use:
     python annotateName.py -f test_2C4
-    python annotateName.py -f test_2C4 --group "Group 3" \
-        --attendance "../Dataset/Attendance/AttendanceSystemCSE101 - 04_11_2026_D.csv"
+    python3 annotateName.py -f "../Dataset/RawPicture/04_11_2026_D.jpg"
 
 From driver.py:
     import annotateName
