@@ -21,6 +21,7 @@ import argparse
 import csv
 import math
 import os
+import re
 import sys
 
 import cv2
@@ -33,7 +34,7 @@ from cleanup import parse_raw_yolo_item
 # 🌐 CONFIGURATION (override any of these in config.py)
 # ==========================================
 GROUPS_CSV = config.ATTENDANCE_DIR + "MyGroups.csv"
-ATTENDANCE_CSV = config.ATTENDANCE_DIR + "04_11_2026_D.csv"
+NAMED_PATH = config.NAMED_PATH
 
 PRESENT_VALUES = {"p", "present", "1", "yes", "y", "true", "✓", "✔"}
 
@@ -133,49 +134,70 @@ def load_roster_lookup(path):
 
 
 def load_present_students(path, groups_csv=None):
-    """Returns the ordered list of students marked present in the dated sheet.
-
-    The sheet may identify students by Name, or by User Id / Roll No / Email
-    (resolved through the MyGroups roster). With no status/present column,
-    every listed student counts as present.
-    """
+    """Return names indexed by attendance Serial Number; preserve missing slots."""
     rows = _read_csv(path)
     if not rows:
         return []
+
     header, body = rows[0], rows[1:]
+    serial_i = _find_col(header, ["serial"], exact=("serial number", "serial no", "s.no", "sl no"))
+    if serial_i is None:
+        raise ValueError(f"No Serial Number column found in '{path}'. Columns: {header}")
+
     name_i = _name_col(header)
     id_i = None
     lookup = {}
     if name_i is None:
-        id_i = next((i for i, h in enumerate(header) if h.lower() in ID_COLS), None)
+        id_i = next(
+            (i for i, h in enumerate(header)
+             if h.strip().lower() in ID_COLS or "roll" in h.strip().lower()
+             or "email" in h.strip().lower()),
+            None
+        )
         if id_i is None:
-            raise ValueError(f"No Name / User Id / Roll No column in '{path}'. Columns: {header}")
+            raise ValueError(f"No Name / User Id / Roll No / Email column in '{path}'. Columns: {header}")
         lookup = load_roster_lookup(groups_csv or GROUPS_CSV)
+
     status_i = _find_col(header, ["status", "attend", "present"], exact=("p/a", "pa"))
+    present_by_serial = {}
 
-    present = []
-    for r in body:
-        key_i = name_i if name_i is not None else id_i
-        if len(r) <= key_i or not r[key_i]:
+    for row in body:
+        if len(row) <= serial_i or not row[serial_i]:
             continue
+        try:
+            serial = int(float(row[serial_i]))
+        except (TypeError, ValueError):
+            continue
+        if serial < 1:
+            continue
+
         if status_i is not None:
-            val = r[status_i].strip().lower() if len(r) > status_i else ""
-            if val not in PRESENT_VALUES:
+            status = row[status_i].strip().casefold() if len(row) > status_i else ""
+            if status not in PRESENT_VALUES:
                 continue
-        present.append(r[key_i] if name_i is not None else lookup.get(r[key_i].casefold(), r[key_i]))
-    return present
+
+        key_i = name_i if name_i is not None else id_i
+        if len(row) <= key_i or not row[key_i]:
+            continue
+        key = row[key_i].strip()
+        student_name = key if name_i is not None else lookup.get(key.casefold(), key)
+        present_by_serial[serial] = student_name
+
+    if not present_by_serial:
+        return []
+    return [present_by_serial.get(n) for n in range(1, max(present_by_serial) + 1)]
 
 
-def resolve_names(attendance_csv=None, groups_csv=None, group=None):
-    """Present students from the dated sheet, optionally limited to one group."""
-    present = load_present_students(attendance_csv or ATTENDANCE_CSV, groups_csv)
+def resolve_names(attendance_csv, groups_csv=None, group=None):
+    """Resolve names by serial number; group filtering does not compact the list."""
+    present = load_present_students(attendance_csv, groups_csv)
     if group:
         groups = load_groups(groups_csv or GROUPS_CSV)
-        match = next((g for g in groups if g.lower() == group.lower()), None)
+        match = next((g for g in groups if g.casefold() == group.casefold()), None)
         if match is None:
             raise ValueError(f"Group '{group}' not found. Available: {list(groups)}")
-        members = {n.casefold() for n in groups[match]}
-        present = [n for n in present if n.casefold() in members]
+        members = {name.casefold() for name in groups[match]}
+        present = [name if name and name.casefold() in members else None for name in present]
     return present
 
 
@@ -370,8 +392,8 @@ def _load_pixel_boxes(json_path, img_w, img_h):
 def annotate_names(img_path, json_path, output_path, names):
     """Draws boxes + non-overlapping name labels with arrows.
 
-    `names` are assigned to boxes in annotation order (the order produced by
-    the row-by-row sort in cleanup.py).
+    `names[i]` is assigned to `boxes[i]` in the original JSON annotation order.
+    No spatial sorting or renumbering is performed.
     """
     image = cv2.imread(img_path)
     if image is None:
@@ -384,7 +406,10 @@ def annotate_names(img_path, json_path, output_path, names):
         print("⚠️ No boxes found in annotation file; nothing to label.")
         return None
 
-    texts = [names[i] if i < len(names) else f"Unknown #{i + 1}" for i in range(len(boxes))]
+    texts = [
+        names[i] if i < len(names) and names[i] else f"Unknown #{i + 1}"
+        for i in range(len(boxes))
+    ]
 
     k = max(1.0, img_w / 1400.0)   # scale all drawing with photo resolution
     placements, scale = place_labels(boxes, texts, img_w, img_h, k)
@@ -418,7 +443,8 @@ def annotate_names(img_path, json_path, output_path, names):
                         FONT, scale, (0, 0, 0), t1, cv2.LINE_AA)
 
     # Summary banner
-    banner = f"Named: {min(len(names), len(boxes))}/{len(boxes)} heads"
+    named_count = sum(1 for name in names[:len(boxes)] if name)
+    banner = f"Named: {named_count}/{len(boxes)} heads"
     bx1, by1, bx2, by2 = (int(v * k) for v in BANNER_RECT)
     cv2.rectangle(image, (bx1, by1), (bx2, by2), (0, 0, 0), -1)
     cv2.putText(image, banner, (int(20 * k), int(42 * k)), FONT, 0.8 * k, (0, 255, 0), t2, cv2.LINE_AA)
@@ -428,12 +454,14 @@ def annotate_names(img_path, json_path, output_path, names):
 
     print(f"✅ Name annotation complete for '{os.path.basename(img_path)}'")
     print(f"   ├─ Boxes            : {len(boxes)}")
-    print(f"   ├─ Names available  : {len(names)}")
-    if len(names) < len(boxes):
-        print(f"   ├─ ⚠️ {len(boxes) - len(names)} box(es) have no name (labelled 'Unknown')")
-    elif len(names) > len(boxes):
-        print(f"   ├─ ⚠️ {len(names) - len(boxes)} present student(s) have no box: "
-              f"{names[len(boxes):]}")
+    print(f"   ├─ Names available  : {named_count}")
+    unknown_count = len(boxes) - named_count
+    if unknown_count:
+        print(f"   ├─ ⚠️ {unknown_count} box(es) have no matched name (labelled 'Unknown')")
+    if len(names) > len(boxes):
+        extras = [name for name in names[len(boxes):] if name]
+        if extras:
+            print(f"   ├─ ⚠️ {len(extras)} present student(s) have no box: {extras}")
     print(f"   ├─ Font scale used  : {scale:.2f}")
     print(f"   └─ Saved            : '{output_path}'")
     return output_path
@@ -443,63 +471,75 @@ def annotate_names(img_path, json_path, output_path, names):
 # 🔎 INPUT DISCOVERY (image name -> CSV files)
 # ==========================================
 def _cli_image_arg():
-    """Raw value of -f/--file (may be a bare name or a path like ../x/04_11_2026_D.jpg)."""
+    """Raw value of -f/--file (may be a bare name or a full image path)."""
     args = sys.argv[1:]
-    for i, a in enumerate(args):
-        if a in ("-f", "--file") and i + 1 < len(args):
+    for i, arg in enumerate(args):
+        if arg in ("-f", "--file") and i + 1 < len(args):
             return args[i + 1]
     return None
 
 
 def resolve_image(image_arg=None):
-    """Returns (image_name, image_path). Accepts a bare name, a file name or a full path."""
+    """Return (image_name, image_path), accepting a name or image path."""
     image_arg = image_arg or _cli_image_arg()
     if not image_arg:
-        return config.IMAGE_NAME, config.get_image_path(config.IMAGE_NAME)
+        name = config.IMAGE_NAME
+        return name, config.get_image_path(name)
+
     name = os.path.splitext(os.path.basename(image_arg))[0]
     if os.path.isfile(image_arg):
         return name, image_arg
     return name, config.get_image_path(name)
 
 
-def _search_dirs(image_path):
-    img_dir = os.path.dirname(os.path.abspath(image_path))
-    dirs = [ATTENDANCE_DIR, img_dir, os.path.dirname(img_dir), os.getcwd()]
-    seen, out = set(), []
-    for d in dirs:
-        d = os.path.abspath(d)
-        if d not in seen and os.path.isdir(d):
-            seen.add(d)
-            out.append(d)
-    return out
+def extract_date_section(image_name):
+    """Extract date and section from a filename such as 04_11_2026_D."""
+    match = re.fullmatch(
+        r"(?P<date>\d{2}_\d{2}_\d{4})_(?P<section>[A-Za-z0-9]+)",
+        image_name
+    )
+    if not match:
+        raise ValueError(
+            f"Image name '{image_name}' must follow DD_MM_YYYY_SECTION format, "
+            "for example 04_11_2026_D.jpg"
+        )
+    return match.group("date"), match.group("section")
 
 
-def find_csv(suffix, image_path):
-    """Finds '<anything>suffix.csv' (e.g. 'AttendanceSystemCSE101 - 04_11_2026_D.csv').
-
-    Looks in the attendance folder, the image's folder, the Dataset folder and the
-    working directory, then searches the Dataset folder recursively.
-    """
+def find_csv(suffix, image_path=None):
+    """Find a CSV ending in '<suffix>.csv' under the configured Dataset tree."""
     target = f"{suffix}.csv".casefold()
+    attendance_folder = os.path.dirname(config.ATTENDANCE_DIR.rstrip(os.sep))
+    dataset_folder = os.path.dirname(attendance_folder)
+    search_dirs = [
+        config.ATTENDANCE_DIR.rstrip(os.sep),
+        attendance_folder,
+        dataset_folder,
+        os.getcwd()
+    ]
 
-    def matches(fn):
-        low = fn.casefold()
-        return low == target or low.endswith(" - " + target) or low.endswith("_" + target)
+    visited = set()
+    for directory in search_dirs:
+        if not directory or not os.path.isdir(directory):
+            continue
+        directory = os.path.abspath(directory)
+        if directory in visited:
+            continue
+        visited.add(directory)
+        for filename in sorted(os.listdir(directory)):
+            low = filename.casefold()
+            if low == target or low.endswith(" - " + target):
+                return os.path.join(directory, filename)
 
-    dirs = _search_dirs(image_path)
-    for d in dirs:
-        for fn in sorted(os.listdir(d)):
-            if matches(fn):
-                return os.path.join(d, fn)
-    if len(dirs) > 1:
-        for root, _, files in os.walk(dirs[2] if len(dirs) > 2 else dirs[-1]):
-            for fn in sorted(files):
-                if matches(fn):
-                    return os.path.join(root, fn)
+    if os.path.isdir(dataset_folder):
+        for root, _, files in os.walk(dataset_folder):
+            for filename in sorted(files):
+                low = filename.casefold()
+                if low == target or low.endswith(" - " + target):
+                    return os.path.join(root, filename)
 
-    available = sorted({fn for d in dirs for fn in os.listdir(d) if fn.lower().endswith(".csv")})
     raise FileNotFoundError(
-        f"No CSV matching '*{suffix}.csv' found in {dirs}. CSVs seen: {available or 'none'}"
+        f"Could not find CSV ending in '{suffix}.csv'. Checked: {search_dirs}"
     )
 
 
@@ -507,36 +547,50 @@ def find_csv(suffix, image_path):
 # 🚀 DRIVER ENTRY POINT
 # ==========================================
 def run_name_annotation(image_arg=None, attendance_csv=None, groups_csv=None, group=None):
-    """CSV files are auto-detected from the image name unless given explicitly.
-
-    04_11_2026_D.jpg  ->  '... - 04_11_2026_D.csv'  (attendance)
-                          '... - MyGroups.csv'      (roster)
-    """
+    """Run name annotation using the date/section encoded in the image filename."""
     image_name, image_path = resolve_image(image_arg)
     if not os.path.isfile(image_path):
         raise FileNotFoundError(f"Image not found: '{image_path}'")
-    annotation_path = config.get_annotation_path(image_name)
-    ext = os.path.splitext(image_path)[1] or IMAGE_EXTN
-    output_path = os.path.join(NAMED_PATH, f"{image_name}{ext}")
 
-    attendance_csv = attendance_csv or find_csv(image_name, image_path)
+    date, section = extract_date_section(image_name)
+    annotation_path = config.get_annotation_path(image_name)
+    extension = os.path.splitext(image_path)[1] or config.IMAGE_EXTN
+    output_path = os.path.join(config.NAMED_PATH, f"{image_name}{extension}")
+
+    attendance_csv = attendance_csv or find_csv(f"{date}_{section}", image_path)
     groups_csv = groups_csv or find_csv("MyGroups", image_path)
-    print(f"📄 Attendance CSV : {attendance_csv}")
-    print(f"📄 Roster CSV     : {groups_csv}")
+
+    if not os.path.isfile(annotation_path):
+        raise FileNotFoundError(f"YOLO annotation file not found: '{annotation_path}'")
+    if not os.path.isfile(attendance_csv):
+        raise FileNotFoundError(f"Attendance CSV not found: '{attendance_csv}'")
+    if not os.path.isfile(groups_csv):
+        raise FileNotFoundError(f"Roster CSV not found: '{groups_csv}'")
+
+    print(f"🖼️ Image           : {image_path}")
+    print(f"📐 YOLO annotation : {annotation_path}")
+    print(f"📄 Attendance CSV  : {attendance_csv}")
+    print(f"📄 Roster CSV      : {groups_csv}")
+    print(f"📁 Output          : {output_path}")
 
     names = resolve_names(attendance_csv, groups_csv, group)
+    print(f"🔢 Serial slots    : {len(names)} (gaps retained; box order unchanged)")
     return annotate_names(image_path, annotation_path, output_path, names)
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("-f", "--file", default=None, help="Image name or path (e.g. ../Dataset/RawPicture/04_11_2026_D.jpg)")
+    ap.add_argument(
+        "-f", "--file", default=None,
+        help="Image name or path, e.g. ../Dataset/RawPicture/04_11_2026_D.jpg"
+    )
     ap.add_argument("--attendance", default=None, help="Override: dated attendance CSV")
     ap.add_argument("--groups", default=None, help="Override: MyGroups CSV")
     ap.add_argument("--group", default=None, help="Restrict names to this group/class")
     args, _ = ap.parse_known_args()
+
     try:
         run_name_annotation(args.file, args.attendance, args.groups, args.group)
-    except (FileNotFoundError, ValueError) as e:
-        print(f"❌ {e}")
+    except (FileNotFoundError, ValueError) as error:
+        print(f"❌ {error}")
         sys.exit(1)

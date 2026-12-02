@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Poster</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-neutral-950 text-neutral-100 m-0 p-0 w-screen h-screen overflow-hidden select-none flex items-center justify-center">
+
+    <!-- Interactive Viewport -->
+    <div id="viewport" class="w-full h-full flex items-center justify-center overflow-hidden cursor-zoom-in">
+        <img 
+            id="poster" 
+            src="pic/Poster.jpg" 
+            alt="Poster" 
+            draggable="false"
+            class="max-w-full max-h-full object-contain shadow-2xl transition-transform duration-150 ease-out origin-center"
+        />
+    </div>
+
+    <!-- Minimal Floating Zoom Control Bar -->
+    <div class="fixed bottom-5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 bg-neutral-900/85 backdrop-blur-md border border-neutral-800 px-2.5 py-1.5 rounded-full shadow-2xl">
+        <!-- Zoom Out -->
+        <button 
+            id="zoom-out" 
+            type="button" 
+            title="Zoom Out (-)" 
+            aria-label="Zoom Out"
+            class="p-2 rounded-full text-neutral-300 hover:text-white hover:bg-neutral-800 active:scale-95 transition cursor-pointer"
+        >
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                <line x1="8" y1="11" x2="14" y2="11"></line>
+            </svg>
+        </button>
+
+        <!-- Zoom Percentage Display / Reset Trigger -->
+        <button 
+            id="zoom-level" 
+            type="button" 
+            title="Reset Zoom (0)"
+            class="px-2.5 py-1 text-xs font-mono font-medium text-neutral-200 hover:text-white hover:bg-neutral-800 rounded-full min-w-[3.5rem] text-center transition cursor-pointer"
+        >
+            100%
+        </button>
+
+        <!-- Zoom In -->
+        <button 
+            id="zoom-in" 
+            type="button" 
+            title="Zoom In (+)" 
+            aria-label="Zoom In"
+            class="p-2 rounded-full text-neutral-300 hover:text-white hover:bg-neutral-800 active:scale-95 transition cursor-pointer"
+        >
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="11" cy="11" r="8"></circle>
+                <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                <line x1="11" y1="8" x2="11" y2="14"></line>
+                <line x1="8" y1="11" x2="14" y2="11"></line>
+            </svg>
+        </button>
+
+        <div class="w-px h-4 bg-neutral-800 mx-0.5"></div>
+
+        <!-- Reset Zoom -->
+        <button 
+            id="zoom-reset" 
+            type="button" 
+            title="Reset View" 
+            aria-label="Reset View"
+            class="p-2 rounded-full text-neutral-300 hover:text-white hover:bg-neutral-800 active:scale-95 transition cursor-pointer"
+        >
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"></path>
+                <path d="M3 3v5h5"></path>
+            </svg>
+        </button>
+    </div>
+
+    <script>
+        const viewport = document.getElementById('viewport');
+        const poster = document.getElementById('poster');
+        const zoomInBtn = document.getElementById('zoom-in');
+        const zoomOutBtn = document.getElementById('zoom-out');
+        const zoomResetBtn = document.getElementById('zoom-reset');
+        const zoomLevelBtn = document.getElementById('zoom-level');
+
+        let scale = 1;
+        let translateX = 0;
+        let translateY = 0;
+        let isDragging = false;
+        let startX = 0;
+        let startY = 0;
+
+        const MIN_SCALE = 0.5;
+        const MAX_SCALE = 5;
+        const ZOOM_STEP = 0.25;
+
+        function updateTransform(smooth = true) {
+            poster.style.transition = smooth ? 'transform 0.15s ease-out' : 'none';
+            poster.style.transform = `translate(${translateX}px, ${translateY}px) scale(${scale})`;
+            zoomLevelBtn.textContent = `${Math.round(scale * 100)}%`;
+
+            if (scale > 1) {
+                viewport.classList.remove('cursor-zoom-in');
+                viewport.classList.add(isDragging ? 'cursor-grabbing' : 'cursor-grab');
+            } else {
+                viewport.classList.remove('cursor-grab', 'cursor-grabbing');
+                viewport.classList.add('cursor-zoom-in');
+            }
+        }
+
+        function setZoom(newScale, smooth = true) {
+            scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, newScale));
+            if (scale <= 1) {
+                translateX = 0;
+                translateY = 0;
+            }
+            updateTransform(smooth);
+        }
+
+        function resetZoom() {
+            scale = 1;
+            translateX = 0;
+            translateY = 0;
+            updateTransform(true);
+        }
+
+        // Floating bar button events
+        zoomInBtn.addEventListener('click', () => setZoom(scale + ZOOM_STEP));
+        zoomOutBtn.addEventListener('click', () => setZoom(scale - ZOOM_STEP));
+        zoomResetBtn.addEventListener('click', resetZoom);
+        zoomLevelBtn.addEventListener('click', resetZoom);
+
+        // Mouse wheel zoom
+        viewport.addEventListener('wheel', (e) => {
+            e.preventDefault();
+            const delta = e.deltaY < 0 ? ZOOM_STEP : -ZOOM_STEP;
+            setZoom(scale + delta, false);
+        }, { passive: false });
+
+        // Double-click to toggle zoom
+        viewport.addEventListener('dblclick', (e) => {
+            if (scale > 1) {
+                resetZoom();
+            } else {
+                const rect = poster.getBoundingClientRect();
+                const offsetX = e.clientX - (rect.left + rect.width / 2);
+                const offsetY = e.clientY - (rect.top + rect.height / 2);
+                scale = 2.25;
+                translateX = -offsetX * (scale - 1) * 0.5;
+                translateY = -offsetY * (scale - 1) * 0.5;
+                updateTransform(true);
+            }
+        });
+
+        // Mouse click-and-drag pan
+        viewport.addEventListener('mousedown', (e) => {
+            if (scale <= 1) return;
+            isDragging = true;
+            startX = e.clientX - translateX;
+            startY = e.clientY - translateY;
+            updateTransform(false);
+        });
+
+        window.addEventListener('mousemove', (e) => {
+            if (!isDragging) return;
+            translateX = e.clientX - startX;
+            translateY = e.clientY - startY;
+            updateTransform(false);
+        });
+
+        window.addEventListener('mouseup', () => {
+            if (!isDragging) return;
+            isDragging = false;
+            updateTransform(false);
+        });
+
+        // Touch drag & pinch-to-zoom support
+        let initialPinchDistance = null;
+        let initialScale = 1;
+
+        viewport.addEventListener('touchstart', (e) => {
+            if (e.touches.length === 2) {
+                initialPinchDistance = Math.hypot(
+                    e.touches[0].clientX - e.touches[1].clientX,
+                    e.touches[0].clientY - e.touches[1].clientY
+                );
+                initialScale = scale;
+            } else if (e.touches.length === 1 && scale > 1) {
+                isDragging = true;
+                startX = e.touches[0].clientX - translateX;
+                startY = e.touches[0].clientY - translateY;
+            }
+        }, { passive: true });
+
+        viewport.addEventListener('touchmove', (e) => {
+            if (e.touches.length === 2 && initialPinchDistance) {
+                e.preventDefault();
+                const currentDistance = Math.hypot(
+                    e.touches[0].clientX - e.touches[1].clientX,
+                    e.touches[0].clientY - e.touches[1].clientY
+                );
+                setZoom(initialScale * (currentDistance / initialPinchDistance), false);
+            } else if (e.touches.length === 1 && isDragging) {
+                e.preventDefault();
+                translateX = e.touches[0].clientX - startX;
+                translateY = e.touches[0].clientY - startY;
+                updateTransform(false);
+            }
+        }, { passive: false });
+
+        viewport.addEventListener('touchend', () => {
+            isDragging = false;
+            initialPinchDistance = null;
+        });
+
+        // Keyboard shortcuts (+, -, 0, Escape)
+        window.addEventListener('keydown', (e) => {
+            if (e.key === '+' || e.key === '=') setZoom(scale + ZOOM_STEP);
+            if (e.key === '-') setZoom(scale - ZOOM_STEP);
+            if (e.key === '0' || e.key === 'Escape') resetZoom();
+        });
+    </script>
+</body>
+</html>
